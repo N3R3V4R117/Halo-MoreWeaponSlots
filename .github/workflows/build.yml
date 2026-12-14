@@ -1,0 +1,60 @@
+name: Build gameplay-only DLL
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --target MoreWeaponSlots
+
+      - name: Verify exports
+        shell: pwsh
+        run: |
+          $dll = "build/src/Release/MoreWeaponSlots.dll"
+          if (-not (Test-Path $dll)) { throw "Built DLL was not found" }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -find "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Select-Object -Last 1
+          if (-not $dumpbin) { throw "Visual Studio dumpbin.exe was not found" }
+
+          $exports = & $dumpbin /exports $dll
+          $exports | Out-File -Encoding utf8 "build/exports.txt"
+          $exportText = $exports -join "`n"
+          if ($exportText -notmatch "\bstart_mod\b") { throw "start_mod export is missing" }
+          if ($exportText -notmatch "\buninstall_mod\b") { throw "uninstall_mod export is missing" }
+
+      - name: Package gameplay-only mod
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "package/MoreWeaponSlots/dlls" | Out-Null
+          New-Item -ItemType Directory -Force "package/MoreWeaponSlots/scripts" | Out-Null
+          Copy-Item "build/src/Release/MoreWeaponSlots.dll" "package/MoreWeaponSlots/dlls/main.dll"
+          Copy-Item "scripts/main.lua" "package/MoreWeaponSlots/scripts/main.lua"
+          New-Item -ItemType File -Force "package/MoreWeaponSlots/enabled.txt" | Out-Null
+          Copy-Item "build/exports.txt" "package/exports.txt"
+          Compress-Archive -Path "package/*" -DestinationPath "MoreWeaponSlots-gameplay-only.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoreWeaponSlots-gameplay-only
+          path: MoreWeaponSlots-gameplay-only.zip
+          if-no-files-found: error
